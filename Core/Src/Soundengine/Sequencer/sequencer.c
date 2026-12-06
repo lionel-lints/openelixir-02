@@ -51,6 +51,9 @@ uint8_t seq_prescaleCounter = 0;
 uint8_t seq_masterStepCnt=0;				/** keeps track of the played steps between 0 and 127 independent from the track counters*/
 static uint16_t seq_rollInterval = 24;		/**< 96 ppq ticks between roll hits ("16"), 0: one shot*/
 uint8_t seq_rollState = 0;					/**< each bit represents a voice. if bit is set, roll is active*/
+//recording an 8T or 16T roll: the shape of its hits in the current step (seq_recordRollHit)
+static uint8_t seq_rollRecStep[NUM_TRACKS];	/**< master step count of the step seq_rollRecMask is for*/
+static uint8_t seq_rollRecMask[NUM_TRACKS];	/**< bit 0, 1, 2: a hit at tick 0, 8, 16 of that step*/
 
 static int8_t 	seq_stepIndex[NUM_TRACKS];	/**< we have 16 steps con 4 bars = 64 steps.
 											     each track has its own counter to allow different pattern lengths */
@@ -96,6 +99,7 @@ typedef struct
 	uint8_t note;
 } SeqHit;
 static void seq_fireRoll(const uint8_t voice, const SeqHit* hit);
+static void seq_recordRollHit(const uint8_t voice, const SeqHit* hit);
 static SeqHit seq_queue[NUM_TRACKS][SEQ_QUEUE_SIZE];
 static uint8_t seq_queueLen[NUM_TRACKS];
 uint16_t seq_queueDropped = 0;				/**< hits that didn't fit into a queue (the tests require 0)*/
@@ -471,6 +475,13 @@ void seq_setNextPattern(const uint8_t patNr)
 	}
 }
 //------------------------------------------------------------------------------
+//the playing pattern stays: a pattern change waiting for the end of the pattern is cancelled
+void seq_keepActivePattern(void)
+{
+	seq_pendingPattern = seq_activePattern;
+	seq_loadPendigFlag = 0;
+}
+//------------------------------------------------------------------------------
 static void seq_sendMidi(MidiMsg msg)
 {
 	//send to usb midi
@@ -668,6 +679,8 @@ IN_ITCM_RAM void seq_setPendingPatternActive()
 		seq_activePattern = seq_pendingPattern;
 		//a pattern loaded from another project replaces the slot's restored version now
 		preset_patternActivated();
+		//the autosave keeps the pattern that plays now (with its kit, see preset_processTimer())
+		preset_touchTimer(PRESET_PAT_TIMER);
 
 		activeParameters[PAR_SHUFFLE] = seq_patternSet.shuffle[seq_activePattern];
 		seq_setShuffle(activeParameters[PAR_SHUFFLE]/127.f);
@@ -960,8 +973,38 @@ static const int8_t seq_arpChords[ARP_NUM_CHORDS][5] =
 	{4, 0, 3, 6, 9},	//ARP_DIM7
 	{4, 0, 4, 8, 10},	//ARP_AUG7
 };
-//number of substeps for the flam values (off, x2, x3, x4, x6, x8)
-static const uint8_t seq_flamSubsteps[6] = {1, 2, 3, 4, 6, 8};
+//the hits of a step with this flam value: their ticks in the step (24 per step). off, x2, x3, x4,
+//x6, x8 evenly spaced; the triplet shapes -x-, --x, x-x at the step's thirds (docs/PLAN-triplets.md);
+//unknown values a plain hit. Returns the number of hits.
+SEQ_NOT_INLINED static uint8_t seq_flamHits(const uint8_t flam, uint8_t* ticks)
+{
+	static const uint8_t substeps[6] = {1, 2, 3, 4, 6, 8};
+	switch(flam)
+	{
+	case FLAM_SHAPE_THIRD1:
+		ticks[0] = 8;
+		return 1;
+	case FLAM_SHAPE_THIRD2:
+		ticks[0] = 16;
+		return 1;
+	case FLAM_SHAPE_BEAT_THIRD2:
+		ticks[0] = 0;
+		ticks[1] = 16;
+		return 2;
+	default:
+		break;
+	}
+	const uint8_t n = flam < 6 ? substeps[flam] : 1;
+	for(uint8_t k=0;k<n;k++)
+		ticks[k] = (uint8_t)(k*(24/n));
+	return n;
+}
+//------------------------------------------------------------------------------
+//the triplet shapes play straight, everything else swings with its step
+static inline uint8_t seq_flamSwings(const uint8_t flam)
+{
+	return flam < FLAM_SHAPE_THIRD1 || flam >= NUM_FLAM_VALUES;
+}
 //------------------------------------------------------------------------------
 //the note substep (0..numSubsteps-1) of a step plays: the step's note, or with the step arp a
 //note of the chord
@@ -1019,7 +1062,8 @@ static void seq_queueClear(void)
 	seq_queuePrimed = 0;
 }
 //------------------------------------------------------------------------------
-//queue the hits of a step: its flam/arp substeps, moved by micro-shift and swing.
+//queue the hits of a step: its flam/arp substeps or triplet shape, moved by micro-shift and swing
+//(not a triplet shape: it plays straight).
 //gridOffset: system ticks from seq_stepGrid to the step's straight start (0, or one step
 //ahead for a step that plays early). dice: the step's random value for the probability.
 SEQ_NOT_INLINED static void seq_enqueueStep(const uint8_t track, const uint8_t step, const uint8_t pattern,
@@ -1031,15 +1075,17 @@ SEQ_NOT_INLINED static void seq_enqueueStep(const uint8_t track, const uint8_t s
 	if(dice > s->prob)
 		return;
 	const StepTiming timing = seq_patternSet.seq_stepTiming[pattern][track][step];
-	const uint8_t numSubsteps = timing.flam < 6 ? seq_flamSubsteps[timing.flam] : 1;
+	uint8_t ticks[8];
+	const uint8_t numSubsteps = seq_flamHits(timing.flam, ticks);
 	const float tick = seq_tickLength();
-	const float start = gridOffset + seq_swingDelay(track, masterStep) + getShiftValue(timing.shift)*3*tick;
+	const float swing = seq_flamSwings(timing.flam) ? seq_swingDelay(track, masterStep) : 0.f;
+	const float start = gridOffset + swing + getShiftValue(timing.shift)*3*tick;
 	SeqHit hit;
 	hit.step = masterStep;
 	hit.vol = s->volume & STEP_VOLUME_MASK;
 	for(uint8_t k=0;k<numSubsteps;k++)
 	{
-		hit.time = seq_stepGrid + (uint32_t)seq_toTime(start + k*(24/numSubsteps)*tick);
+		hit.time = seq_stepGrid + (uint32_t)seq_toTime(start + ticks[k]*tick);
 		hit.flags = k == 0 ? SEQ_HIT_FIRST : 0;
 		hit.note = seq_arpNote(track, step, pattern, k, numSubsteps);
 		seq_queueInsert(track, &hit);
@@ -1246,7 +1292,7 @@ SEQ_NOT_INLINED static void seq_queueStepNotes(void)
 static void seq_fireRoll(const uint8_t voice, const SeqHit* hit)
 {
 	seq_triggerVoice(voice, hit->vol, hit->note);
-	seq_addNote(voice, hit->vol, hit->note);
+	seq_recordRollHit(voice, hit);
 }
 //------------------------------------------------------------------------------
 //queue a held roll's hits of the current step that are at or after "from" (time since the step's
@@ -2102,6 +2148,7 @@ void seq_setRoll(uint8_t voice, uint8_t onOff)
 {
 	if(voice >= 7) return;
 
+	seq_rollRecMask[voice] = 0;
 	if(onOff) {
 		seq_rollState |= (1<<voice);
 		//if seq is stopped, always use oneshot mode
@@ -2245,6 +2292,7 @@ PatternSet* get_seq_patternSet_p(void)
 //middle between the current and the next step's swung position. (The stock
 //seq_getElapsedStepTimePercent() read the tick counter, which wraps to 0 % in the last tick of a
 //step, before the next step starts: hits played slightly early were recorded one step too early.)
+//Taps snap to 16ths: the triplet shapes come from rolls and the step page (docs/PLAN-triplets.md).
 static uint8_t seq_isHitNearerNextStep(const uint8_t trackNr)
 {
 	//after start, before the first step: the first step is the only one
@@ -2256,17 +2304,112 @@ static uint8_t seq_isHitNearerNextStep(const uint8_t trackNr)
 	return elapsed >= (current + next)/2.f;
 }
 //------------------------------------------------------------------------
-void seq_addNote(uint8_t trackNr,uint8_t vel, uint8_t note)
+//the hits of the track's current step that haven't sounded yet don't sound: recording replaced
+//the step (it was just played live)
+static void seq_dropPendingStepHits(const uint8_t track)
+{
+	SeqHit* q = seq_queue[track];
+	uint8_t kept = 0;
+	for(uint8_t i=0;i<seq_queueLen[track];i++)
+	{
+		if((q[i].flags & SEQ_HIT_ROLL) || q[i].step != seq_masterStepCnt)
+			q[kept++] = q[i];
+	}
+	seq_queueLen[track] = kept;
+}
+//------------------------------------------------------------------------
+//a recorded step: written new (a recorded hit replaces whatever the step held, its parameter
+//locks stay), active with its note, velocity and flam value, no shift, no arp, its main step on,
+//its LED lit
+static void seq_writeRecordedStep(const uint8_t targetPattern, const uint8_t trackNr, const uint8_t step, const uint8_t vel, const uint8_t note, const uint8_t flam)
+{
+	Step* stepPtr;
+	//set the current step in the requested track active
+	stepPtr=&seq_patternSet.seq_subStepPattern[targetPattern][trackNr][step];
+	stepPtr->note 		= note;				// note (was SEQ_DEFAULT_NOTE)
+	stepPtr->volume		= vel;				// new velocity
+	stepPtr->prob		= 100;				// 100% probability
+	stepPtr->volume 	|= STEP_ACTIVE_MASK;
+	seq_patternSet.seq_stepTiming[targetPattern][trackNr][step].flam = flam;
+	seq_patternSet.seq_stepTiming[targetPattern][trackNr][step].shift = 7;	// 7 = no shift
+	seq_patternSet.arp[targetPattern][trackNr][step] = ARP_REPEAT;
+
+	//activate corresponding main step
+	seq_setMainStep(targetPattern, trackNr, step,1);
+
+	if( (frontParser_shownPattern == targetPattern) && ( frontParser_activeTrack == trackNr) && (menu_activeBar == (step/16)) )
+	{
+
+		if(menu_activePage != PERF_PAGE) //do not show active steps on perf. page
+		{
+			//limit to 16 steps
+			uint8_t stepNr = (uint8_t)(step%16);
+			uint8_t led = 0;
+			switch(stepNr)
+			{
+				case 0:
+					led = LED_STEP1;
+					break;
+				case 1:
+					led = LED_STEP2;
+					break;
+				case 2:
+					led = LED_STEP3;
+					break;
+				case 3:
+					led = LED_STEP4;
+					break;
+				case 4:
+					led = LED_STEP5;
+					break;
+				case 5:
+					led = LED_STEP6;
+					break;
+				case 6:
+					led = LED_STEP7;
+					break;
+				case 7:
+					led = LED_STEP8;
+					break;
+				case 8:
+					led = LED_STEP9;
+					break;
+				case 9:
+					led = LED_STEP10;
+					break;
+				case 10:
+					led = LED_STEP11;
+					break;
+				case 11:
+					led = LED_STEP12;
+					break;
+				case 12:
+					led = LED_STEP13;
+					break;
+				case 13:
+					led = LED_STEP14;
+					break;
+				case 14:
+					led = LED_STEP15;
+					break;
+				case 15:
+					led = LED_STEP16;
+					break;
+
+
+			}
+			led_setValue(1,led);
+		}
+	}
+}
+//------------------------------------------------------------------------
+//record a hit on the track's current step (next = 0) or the next one (next = 1) with a flam value
+static void seq_recordStep(const uint8_t trackNr, const uint8_t next, const uint8_t flam, const uint8_t vel, const uint8_t note)
 {
 	uint8_t targetPattern;
-	Step *stepPtr;
-	//only record notes when seq is running and recording
-	if(seq_running && seq_recordActive)
 	{
-		//const int8_t quantizedStep = seq_quantize(seq_stepIndex[trackNr]);
-
 		uint8_t step = seq_stepIndex[trackNr];
-		int8_t quantizedStep = seq_isHitNearerNextStep(trackNr) ? seq_stepIndex[trackNr] + 1 : seq_stepIndex[trackNr];
+		int8_t quantizedStep = next ? seq_stepIndex[trackNr] + 1 : seq_stepIndex[trackNr];
 
 
 
@@ -2301,82 +2444,66 @@ void seq_addNote(uint8_t trackNr,uint8_t vel, uint8_t note)
 			step = quantizedStep;
 			seq_stepToSkip[trackNr] = step;
 		}
-
-		//set the current step in the requested track active
-		stepPtr=&seq_patternSet.seq_subStepPattern[targetPattern][trackNr][step];
-		stepPtr->note 		= note;				// note (was SEQ_DEFAULT_NOTE)
-		stepPtr->volume		= vel;				// new velocity
-		stepPtr->prob		= 100;				// 100% probability
-		stepPtr->volume 	|= STEP_ACTIVE_MASK;
-
-		//activate corresponding main step
-		seq_setMainStep(targetPattern, trackNr, step,1);
-
-		if( (frontParser_shownPattern == targetPattern) && ( frontParser_activeTrack == trackNr) && (menu_activeBar == (step/16)) )
+		else
 		{
-
-			if(menu_activePage != PERF_PAGE) //do not show active steps on perf. page
-			{
-				//limit to 16 steps
-				uint8_t stepNr = (uint8_t)(step%16);
-				uint8_t led = 0;
-				switch(stepNr)
-				{
-					case 0:
-						led = LED_STEP1;
-						break;
-					case 1:
-						led = LED_STEP2;
-						break;
-					case 2:
-						led = LED_STEP3;
-						break;
-					case 3:
-						led = LED_STEP4;
-						break;
-					case 4:
-						led = LED_STEP5;
-						break;
-					case 5:
-						led = LED_STEP6;
-						break;
-					case 6:
-						led = LED_STEP7;
-						break;
-					case 7:
-						led = LED_STEP8;
-						break;
-					case 8:
-						led = LED_STEP9;
-						break;
-					case 9:
-						led = LED_STEP10;
-						break;
-					case 10:
-						led = LED_STEP11;
-						break;
-					case 11:
-						led = LED_STEP12;
-						break;
-					case 12:
-						led = LED_STEP13;
-						break;
-					case 13:
-						led = LED_STEP14;
-						break;
-					case 14:
-						led = LED_STEP15;
-						break;
-					case 15:
-						led = LED_STEP16;
-						break;
-
-
-				}
-				led_setValue(1,led);
-			}
+			seq_dropPendingStepHits(trackNr);
 		}
+
+		seq_writeRecordedStep(targetPattern, trackNr, step, vel, note, flam);
 	}
+}
+//------------------------------------------------------------------------
+//a hit played live while recording (pad, MIDI, roll speed One): on the nearest 16th, a plain step
+void seq_addNote(uint8_t trackNr,uint8_t vel, uint8_t note)
+{
+	//only record notes when seq is running and recording
+	if(!seq_running || !seq_recordActive)
+		return;
+	seq_recordStep(trackNr, seq_isHitNearerNextStep(trackNr), 0, vel, note);
+}
+//------------------------------------------------------------------------
+//a roll hit while recording is recorded at its tick in the step (rolls are on the global grid, it
+//isn't snapped, docs/PLAN-triplets.md): 16 and slower a plain step; 8T and 16T the shape of the
+//roll's hits in the step so far (its first hit in a step replaces what the step held); 32, 32T
+//and 64 x2, x3 and x4.
+SEQ_NOT_INLINED static void seq_recordRollHit(const uint8_t voice, const SeqHit* hit)
+{
+	if(!seq_running || !seq_recordActive)
+		return;
+	//(a hit sounding after its step ended: as a live hit. Doesn't happen: the latest is at tick 18)
+	if(hit->step != seq_masterStepCnt || seq_stepIndex[voice] < 0)
+	{
+		seq_addNote(voice, hit->vol, hit->note);
+		return;
+	}
+	uint8_t flam = 0;
+	switch(seq_rollInterval)
+	{
+	case 12:	flam = 1; break;	//32: x2
+	case 8:		flam = 2; break;	//32T: x3
+	case 6:		flam = 3; break;	//64: x4
+	case 16:						//16T
+	case 32:						//8T
+	{
+		//the third of the step the hit is on (ticks 0, 8, 16)
+		const float t = (float)(int32_t)(hit->time - seq_stepGrid) / SEQ_TIME_SCALE;
+		const int32_t third = lroundf(t / (8.f*seq_tickLength()));
+		if(third < 0 || third > 2)
+			break;
+		if(seq_rollRecStep[voice] != hit->step)
+			seq_rollRecMask[voice] = 0;
+		seq_rollRecStep[voice] = hit->step;
+		seq_rollRecMask[voice] |= (uint8_t)(1 << third);
+		//mask bit 0: tick 0, bit 1: tick 8, bit 2: tick 16 (xx- and -xx: no shape, the newest hit)
+		static const uint8_t shapes[8] = { 0, 0, FLAM_SHAPE_THIRD1, FLAM_SHAPE_THIRD1,
+				FLAM_SHAPE_THIRD2, FLAM_SHAPE_BEAT_THIRD2, FLAM_SHAPE_THIRD2, 2 };
+		flam = shapes[seq_rollRecMask[voice]];
+		break;
+	}
+	default:						//multiples of 24: a plain step
+		break;
+	}
+	seq_recordStep(voice, 0, flam, hit->vol, hit->note);
 }
 
 //------------------------------------------------------------------------

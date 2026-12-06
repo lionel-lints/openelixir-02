@@ -775,6 +775,17 @@ void buttonHandler_patternSlot(uint8_t pattern)
 		//"Edit Name?", then menu_savePattern()
 		menu_patternSaveDialog(pattern);
 	}
+	else if(pattern == seq_activePattern)
+	{
+		//the playing pattern stays as it is, with unsaved changes or a pattern of another project
+		//(it used to be reloaded from its slot, which discarded them); a pattern change or a
+		//pattern of another project waiting for the end of the pattern is cancelled
+		preset_cancelOtherPattern();
+		seq_keepActivePattern();
+		menu_setShownPattern(pattern);
+		led_initPatternSelectLeds();
+		menu_repaint();
+	}
 	else
 	{
 		//a new pattern is manually selected -> KCM=auto should load in every case
@@ -1211,13 +1222,10 @@ static void buttonHandler_seqButtonPressed(uint8_t seqButtonPressed)
 			break;
 
 		case SELECT_MODE_PATTERN:
-			//while the pattern save asks for the name, the step buttons do nothing; while another
-			//project is browsed they act on the active project (back to its list)
+			//while the pattern save asks for the name, the step buttons do nothing; in another
+			//project's list they act on its slots (the library view)
 			if(menu_getActivePage() != SAVE_PAGE)
-			{
-				menu_patternLeaveOtherProject();
-				buttonHandler_patternSlot((uint8_t)(seqButtonPressed + 16 * menu_activePatternBank));
-			}
+				menu_patternStepButton((uint8_t)(seqButtonPressed + 16 * menu_activePatternBank));
 			break;
 
 
@@ -1613,12 +1621,11 @@ void buttonHandler_buttonPressed(uint8_t buttonNr) {
 	case BUT_PAGE_UP:
 		if((buttonHandler_stateMemory.selectButtonMode == SELECT_MODE_PATTERN) || (buttonHandler_stateMemory.selectButtonMode == SELECT_MODE_SONG))
 		{
-			//pattern load/save pages: the cursor moves to the same slot in the next bank
+			//pattern load/save pages: the cursor moves to the same slot in the next bank (in
+			//another project's list within that project)
 			if(menu_activePage == PATTERN_LOAD_PAGE || menu_activePage == PATTERN_SAVE_PAGE)
 			{
-				menu_patternLeaveOtherProject();
-				if(menu_activePatternBank < 3)
-					menu_patternCursorSet((uint8_t)(menu_getPatternCursor() + 16));
+				menu_patternBankButton(1);
 			}
 			//pattern bank mode (not while the pattern save asks for the name)
 			else if(menu_activePatternBank < 3 && menu_activePage != SAVE_PAGE)
@@ -1703,12 +1710,11 @@ void buttonHandler_buttonPressed(uint8_t buttonNr) {
 	case BUT_PAGE_DOWN:
 		if((buttonHandler_stateMemory.selectButtonMode == SELECT_MODE_PATTERN) || (buttonHandler_stateMemory.selectButtonMode == SELECT_MODE_SONG))
 		{
-			//pattern load/save pages: the cursor moves to the same slot in the previous bank
+			//pattern load/save pages: the cursor moves to the same slot in the previous bank (in
+			//another project's list within that project)
 			if(menu_activePage == PATTERN_LOAD_PAGE || menu_activePage == PATTERN_SAVE_PAGE)
 			{
-				menu_patternLeaveOtherProject();
-				if(menu_activePatternBank > 0)
-					menu_patternCursorSet((uint8_t)(menu_getPatternCursor() - 16));
+				menu_patternBankButton(-1);
 			}
 			//pattern bank mode (not while the pattern save asks for the name)
 			else if(menu_activePatternBank > 0 && menu_activePage != SAVE_PAGE)

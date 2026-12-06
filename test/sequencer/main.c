@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "stm32f7xx_hal.h"
 #include "Soundengine/Sequencer/sequencer.h"
 #include "Soundengine/Sequencer/clockSync.h"
@@ -88,6 +89,39 @@ static void patternTiming(void)
 	timing(5, 10, 0, 5);	//+15 ticks into the swung step 11
 	timing(3, 12, 1, -7);	//x2, -21 ticks
 }
+//the basic pattern plus the triplet shapes (docs/PLAN-triplets.md) on track 1: on straight and
+//swung steps (they play straight), with micro-shift (also early: queued one step ahead) and the
+//arp on x-x, and a plain swung step to compare
+static void patternTriplets(void)
+{
+	patternBasic();
+	const int on[] = { 0, 1, 2, 3, 5, 6, 9, 12, 14 };
+	steps(1, on, 9);
+	timing(1, 0, FLAM_SHAPE_THIRD1, 0);			//-x- straight step
+	timing(1, 1, FLAM_SHAPE_THIRD2, 0);			//--x swung step
+	timing(1, 2, FLAM_SHAPE_BEAT_THIRD2, 0);	//x-x straight step
+	timing(1, 3, FLAM_SHAPE_BEAT_THIRD2, 0);	//x-x swung step
+	timing(1, 5, FLAM_SHAPE_THIRD1, 2);			//-x- +6 ticks, swung step
+	timing(1, 6, FLAM_SHAPE_BEAT_THIRD2, 0);	//x-x with the arp (major: 60, 64)
+	seq_patternSet.arp[0][1][6] = ARP_MAJ;
+	timing(1, 9, FLAM_SHAPE_THIRD2, -3);		//--x -9 ticks, swung step (plays early)
+	timing(1, 12, FLAM_SHAPE_THIRD1, -5);		//-x- -15 ticks: in the step before
+	timing(1, 14, 0, 0);
+	seq_patternSet.seq_stepTiming[0][1][13].flam = FLAM_SHAPE_THIRD1;	//(an inactive step's shape doesn't sound)
+}
+//8T on every beat of track 1, programmed on the step page: x-- -x- --x and the 4th step off (the
+//gaps between the hits must be equal: 1/3 beat)
+static void patternEightTriplets(void)
+{
+	for(int b = 0; b < 4; b++)
+	{
+		seq_setMainStep(0, 1, 4 * b, 1);
+		seq_setMainStep(0, 1, 4 * b + 1, 1);
+		seq_setMainStep(0, 1, 4 * b + 2, 1);
+		timing(1, 4 * b + 1, FLAM_SHAPE_THIRD1, 0);
+		timing(1, 4 * b + 2, FLAM_SHAPE_THIRD2, 0);
+	}
+}
 //a 15-step track against 16 steps
 static void patternOddLength(void)
 {
@@ -123,30 +157,71 @@ static void eventRoll(int step, int tick)
 //  _midlo/_midhi: 2 ms before / after the middle between steps n and n+1 (n = 2-15): meant
 //                 for n / n+1 (n+1 = 16 wraps to step 1 of the next loop)
 //  _start:        one hit 1 ms after start: meant for the first step
+//  _thirds:      steps 2-15 2 ms after their 1/3 (even steps) or before their 2/3 (odd steps): on
+//                the nearest 16th
+//  _replace:     steps 2-9 on their beat, then at their 2/3 (on the next 16th); steps 10-13 hold
+//                x4, a shift and the arp and get a tap at their 1/3 (replaced by a plain step)
+//_early also plays step 16 = step 1 of the next loop. A hit is meant for the nearest step at its
+//swung position, a plain step (taps snap to 16ths, docs/PLAN-triplets.md), computed here
+//independently of the firmware; HIT reports the step and the flam value it must get.
 static void eventRecord(int step, int tick)
 {
 	if(step == 0 && tick == 0) seq_setRecordingMode(1);
 	(void)tick;
 }
-#define MAX_HITS 20
+static void patternRecordReplace(void)
+{
+	for(int st = 10; st < 14; st++)
+	{
+		seq_setMainStep(0, 2, st, 1);
+		seq_patternSet.seq_subStepPattern[0][2][st].volume |= STEP_ACTIVE_MASK;
+		timing(2, st, 3, 3);
+		seq_patternSet.arp[0][2][st] = ARP_MIN;
+	}
+}
+#define MAX_HITS 40
 static double hitTime[MAX_HITS];
-static int hitStep[MAX_HITS], numHits;
+static int hitStep[MAX_HITS], hitFlam[MAX_HITS], numHits;
+static void nearestPlace(const double t, const double step_s, const double late, int* step, int* flam)
+{
+	double best = 1e9;
+	for(int n = 0; n < 40; n++)
+	{
+		const double place = n * step_s + ((n & 1) ? late : 0.0);
+		if(fabs(t - place) < best - 1e-12) { best = fabs(t - place); *step = n % 16; *flam = 0; }
+	}
+}
 static void planHits(const char* name, const double step_s, const uint8_t swing)
 {
 	const double late = swing / 127.0 * 16.0 * step_s / 24.0;
 	#define POS(n) ((n) * step_s + (((n) & 1) ? late : 0.0))
 	numHits = 0;
-	if(strstr(name, "_start")) { hitTime[0] = 0.001; hitStep[0] = 0; numHits = 1; return; }
-	for(int n = 2; n < 16; n++)
+	if(strstr(name, "_start")) hitTime[numHits++] = 0.001;
+	for(int n = 2; n < 16 && !strstr(name, "_start"); n++)
 	{
 		const double mid = (POS(n) + POS(n + 1)) / 2.0;
-		if(strstr(name, "_early"))      { hitTime[numHits] = POS(n) - 0.003; hitStep[numHits] = n; }
-		else if(strstr(name, "_late"))  { hitTime[numHits] = POS(n) + 0.003; hitStep[numHits] = n; }
-		else if(strstr(name, "_midlo")) { hitTime[numHits] = mid - 0.002;    hitStep[numHits] = n; }
-		else                            { hitTime[numHits] = mid + 0.002;    hitStep[numHits] = (n + 1) % 16; }
-		numHits++;
+		if(strstr(name, "_early"))       hitTime[numHits++] = POS(n) - 0.003;
+		else if(strstr(name, "_late"))   hitTime[numHits++] = POS(n) + 0.003;
+		else if(strstr(name, "_midlo"))  hitTime[numHits++] = mid - 0.002;
+		else if(strstr(name, "_midhi"))  hitTime[numHits++] = mid + 0.002;
+		else if(strstr(name, "_thirds")) hitTime[numHits++] = (n & 1) ? (n + 2.0 / 3.0) * step_s - 0.002 : (n + 1.0 / 3.0) * step_s + 0.002;
+		else if(strstr(name, "_replace") && n < 10) { hitTime[numHits++] = POS(n) + 0.001; hitTime[numHits++] = (n + 2.0 / 3.0) * step_s + 0.001; }
+		else if(strstr(name, "_replace") && n < 14) hitTime[numHits++] = (n + 1.0 / 3.0) * step_s + 0.001;
 	}
+	if(strstr(name, "_early")) hitTime[numHits++] = POS(16) - 0.003;
+	for(int i = 0; i < numHits; i++)
+		nearestPlace(hitTime[i], step_s, late, &hitStep[i], &hitFlam[i]);
 	#undef POS
+}
+//recording a roll on track 1: on from start, the roll from step 2 tick 10 to step 13 tick 20 (between
+//the hits of every speed), recording
+//off at step 16; the second bar plays back what was recorded
+static void eventRollRecord(int step, int tick)
+{
+	if(step == 0 && tick == 0) seq_setRecordingMode(1);
+	if(step == 2 && tick == 10) { seq_setRollRate(rollRate); seq_setRoll(1, 1); }
+	if(step == 13 && tick == 20) seq_setRoll(1, 0);
+	if(step == 16 && tick == 0) seq_setRecordingMode(0);
 }
 
 //stop in the middle of a bar (step 9, tick 7) and start again (step 13 in the old count)
@@ -175,11 +250,17 @@ static void planPulses(const char* name, const int ppStep, const int steps, cons
 	}
 	for(int k = n; k < MAX_PULSES; k++) pulseTime[k] = 1e9;
 }
+//the steps of tracks 1 and 2 after recording: REC track step flam shift arp
 static void dumpRecorded(void)
 {
-	for(int s = 0; s < 16; s++)
-		if(seq_patternSet.seq_mainSteps[0][0][2] & (1 << s))
-			timeline_event("REC", s, -1, -1);
+	for(int t = 1; t <= 2; t++)
+		for(int s = 0; s < 16; s++)
+			if(seq_patternSet.seq_mainSteps[0][0][t] & (1 << s))
+			{
+				fprintf(out, "%ld %u REC %d %d %d %d %d\n", block, (unsigned)systick_ticks, t, s,
+						seq_patternSet.seq_stepTiming[0][t][s].flam, seq_patternSet.seq_stepTiming[0][t][s].shift - 7,
+						seq_patternSet.arp[0][t][s]);
+			}
 }
 
 #define S(n, b, sw, clk, st, pat, ev) { n, b, sw, clk, st, pat, ev }
@@ -234,6 +315,11 @@ static Scenario scenarios[] =
 	S("record_swing096_midhi", 120,  96, CLOCK_INTERNAL, 20, NULL,             eventRecord),
 	S("record_swing064_start", 120,  64, CLOCK_INTERNAL, 20, NULL,             eventRecord),
 	//maximum swing: a swung 16th sounds 2/3 of a step late, just before the next straight one
+	S("record_swing000_thirds", 120,  0, CLOCK_INTERNAL, 20, NULL,             eventRecord),
+	S("record_swing064_thirds", 120, 64, CLOCK_INTERNAL, 20, NULL,             eventRecord),
+	S("record_swing127_thirds", 120,127, CLOCK_INTERNAL, 20, NULL,             eventRecord),
+	S("record_swing064_replace",120, 64, CLOCK_INTERNAL, 20, patternRecordReplace, eventRecord),
+	S("record_midiclock_swing064_thirds", 120, 64, CLOCK_MIDI, 20, NULL,      eventRecord),
 	S("record_swing127_early", 120, 127, CLOCK_INTERNAL, 20, NULL,             eventRecord),
 	S("record_swing127_late",  120, 127, CLOCK_INTERNAL, 20, NULL,             eventRecord),
 	S("record_swing127_midlo", 120, 127, CLOCK_INTERNAL, 20, NULL,             eventRecord),
@@ -242,6 +328,35 @@ static Scenario scenarios[] =
 	S("record_bpm060_swing127_late",  60, 127, CLOCK_INTERNAL, 20, NULL,       eventRecord),
 	S("record_bpm060_swing127_midlo", 60, 127, CLOCK_INTERNAL, 20, NULL,       eventRecord),
 	S("record_bpm060_swing127_midhi", 60, 127, CLOCK_INTERNAL, 20, NULL,       eventRecord),
+	//triplet shapes (docs/PLAN-triplets.md)
+	S("triplets_swing000_120", 120,   0, CLOCK_INTERNAL, 32, patternTriplets,  NULL),
+	S("triplets_swing064_120", 120,  64, CLOCK_INTERNAL, 32, patternTriplets,  NULL),
+	S("triplets_swing127_150", 150, 127, CLOCK_INTERNAL, 32, patternTriplets,  NULL),
+	S("triplets_midiclock_swing064", 120, 64, CLOCK_MIDI, 32, patternTriplets, NULL),
+	S("triplets8T_swing000_120", 120,  0, CLOCK_INTERNAL, 32, patternEightTriplets, NULL),
+	S("triplets8T_swing064_120", 120, 64, CLOCK_INTERNAL, 32, patternEightTriplets, NULL),
+	S("triplets8T_swing127_120", 120,127, CLOCK_INTERNAL, 32, patternEightTriplets, NULL),
+	S("triplets8T_swing064_090",  90, 64, CLOCK_INTERNAL, 32, patternEightTriplets, NULL),
+	S("triplets8T_midiclock_swing064", 120, 64, CLOCK_MIDI, 32, patternEightTriplets, NULL),
+	S("triplets_swing064_120_clk", 120, 64, CLOCK_INTERNAL, 32, patternTriplets, NULL),
+	//recorded rolls, played back in the 2nd bar: recroll<menu index>_<speed>
+	S("recroll03_1-4_swing000", 120,  0, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll04_1-8_swing064", 120, 64, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll05_8T_swing000",  120,  0, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll05_8T_swing064",  120, 64, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll05_8T_swing127",  120,127, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll06_16_swing000",  120,  0, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll06_16_swing064",  120, 64, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll07_16T_swing000", 120,  0, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll07_16T_swing064", 120, 64, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll07_16T_swing127_150", 150,127, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll07_16T_midiclock_swing064", 120, 64, CLOCK_MIDI, 32, patternBasic, eventRollRecord),
+	S("recroll08_32_swing000",  120,  0, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll08_32_swing064",  120, 64, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll09_32T_swing000", 120,  0, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll09_32T_swing064", 120, 64, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll10_64_swing000",  120,  0, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
+	S("recroll10_64_swing064_150", 150, 64, CLOCK_INTERNAL, 32, patternBasic,    eventRollRecord),
 	S("midiclock_jitter_swing064", 120, 64, CLOCK_MIDI,  32, patternTiming,    NULL),
 	S("midiclock_ramp_swing064",   120, 64, CLOCK_MIDI,  32, patternTiming,    NULL),
 	S("analogclock_jitter_swing064", 120, 64, CLOCK_ANALOG, 32, patternTiming, NULL),
@@ -280,6 +395,7 @@ static void writeHeader(const Scenario* sc)
 	if(sc->event == eventPatternChange) fprintf(out, "# patternchange queued 6 pattern 1 shuffle %u\n", seq_patternSet.shuffle[1]);
 	if(sc->event == eventRoll) fprintf(out, "# roll track 1 rate %d on %d %d off %d %d\n", rollRate, rollOn[0], rollOn[1], rollOff[0], rollOff[1]);
 	if(sc->event == eventRecord) fprintf(out, "# record\n");
+	if(sc->event == eventRollRecord) fprintf(out, "# record\n# recroll track 1 rate %d on 2 10 off 13 20 recoff 16 0\n", rollRate);
 	if(sc->event == eventStopStart) fprintf(out, "# stopstart\n");
 }
 
@@ -295,6 +411,7 @@ static void run(const Scenario* sc)
 	if(sc->pattern) sc->pattern();
 	if(strstr(sc->name, "_clk") && seq_setClockSwing) seq_setClockSwing(1);
 	if(sc->event == eventRoll) rollRate = atoi(sc->name + 4);	//roll<menu index>_...
+	if(sc->event == eventRollRecord) rollRate = atoi(sc->name + 7);	//recroll<menu index>_...
 	//_tap: a short press during a swung step (the 2nd 16th: step 3), after its straight start and
 	//before its swung hit, released after it: like playing that 16th live (it used to be lost)
 	if(sc->event == eventRoll && strstr(sc->name, "_tap")) { rollOn[0] = 3; rollOn[1] = 4; rollOff[0] = 3; rollOff[1] = 23; }
@@ -350,7 +467,7 @@ static void run(const Scenario* sc)
 		//recorded hits arrive like MIDI notes: after seq_tick()
 		while(sc->event == eventRecord && nextHit < numHits && hitTime[nextHit] <= t)
 		{
-			timeline_event("HIT", hitStep[nextHit], -1, -1);
+			timeline_event("HIT", hitStep[nextHit], hitFlam[nextHit], -1);
 			seq_addNote(2, 100, 60);
 			nextHit++;
 		}
@@ -364,7 +481,7 @@ static void run(const Scenario* sc)
 			ext_count++;
 		}
 	}
-	if(sc->event == eventRecord) dumpRecorded();
+	if(sc->event == eventRecord || sc->event == eventRollRecord) dumpRecorded();
 	if(&seq_queueDropped) timeline_event("DROPPED", seq_queueDropped, -1, -1);
 }
 

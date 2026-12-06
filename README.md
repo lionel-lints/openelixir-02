@@ -34,9 +34,17 @@ Custom firmware for the Erica Synths LXR-02 drum machine. It is based on the ope
   of that slot. Lit step buttons show the slots with steps, the playing pattern blinks slowly and
   the next one fast. Saving asks for a name like kits do, and saving over another slot with steps
   asks for a second press first.
-- "Change Project" above slot 1 on the pattern pages lists the patterns of other projects. A pattern
-  loaded from another project replaces the playing pattern at the next pattern change (at once while
-  the sequencer is stopped); only the pattern comes over, the kit stays. It plays like unsaved
+- "Change Project" above slot 1 on the pattern pages lists the patterns of other projects, like a
+  library: the step LEDs, step buttons and bank buttons then belong to that project (lit = its slots
+  with steps; a step button picks its slot like the encoder button). A pattern loaded from another
+  project replaces the playing pattern at the next pattern change (at once while the sequencer is
+  stopped); only the pattern comes over, the kit stays. In that project's list its slot blinks fast
+  until it plays, then slowly; back in the own project (choose it under "Change Project", or open
+  the page again) the slot it plays in blinks, its row shows its name (or `p05-12`: project and
+  slot it comes from) and `*`. Browsing doesn't change what plays: an empty slot of the other
+  project isn't loaded, the step and bank buttons do nothing while the project list is shown, and
+  selecting the playing slot keeps it as it is (with unsaved changes; it cancels a pattern change
+  that is waiting). Before, it reloaded the slot's saved version. It plays like unsaved
   changes of the playing slot and is temporary too: nothing is written until you save it into a
   slot, a project save keeps the slot's saved pattern, the autosave leaves it out, and switching to
   another pattern discards it. Saving into another project writes only that project's pattern file
@@ -63,6 +71,15 @@ clock outputs straight, `Clk` = they swing like the notes, for gear that should 
 **Faster rolls (2.0).** Roll speeds on the performance page, slowest to fastest: One, 1/1, 1/2, 1/4,
 1/8, 8T, 16, 16T, 32, 32T, 64 (T = triplet). Rolls are locked to the pattern's grid also on tracks
 of any length; 16 and slower swing with their step, the faster ones stay even.
+
+**Triplets and fast rolls in recording (2.1).** Three new step shapes on the step page's `flm`, after
+x8: `-x-`, `--x` and `x-x`, pictures of the step's three thirds (hits a third or two thirds into the
+step, or on the beat and two thirds in). They mix freely with straight steps and play straight at
+any swing; micro-shift moves them, the arp works on `x-x`. While recording, rolls keep what was
+played: 8T and 16T are recorded as these shapes, exactly; 32, 32T and 64 as x2, x3 and x4 on the
+steps they cover; a roll replaces the steps it covers. A single hit (pad, MIDI, roll speed One) is
+recorded on the nearest 16th as before, as a plain step replacing what the step held. The stock firmware plays a step with a shape as a plain step. Details:
+[docs/PLAN-triplets.md](docs/PLAN-triplets.md).
 
 **DJ filter.** A filter on the final mix of all outputs, on the performance page: `dj` turned left of
 the center is a low-pass (down to 40 Hz), right of it a high-pass (up to 8 kHz), around the center it

@@ -84,6 +84,8 @@ void menu_patternCursorSet(uint8_t pattern);
 void menu_patternSaveDialog(uint8_t target);
 //back to the active project's list (step and bank buttons act on the active project)
 void menu_patternLeaveOtherProject(void);
+void menu_patternStepButton(uint8_t pattern);
+void menu_patternBankButton(int8_t dir);
 void menu_savePattern(uint8_t target);
 
 

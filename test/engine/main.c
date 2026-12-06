@@ -1178,6 +1178,96 @@ static int kitFileTest(int argc, char** argv)
 }
 #endif
 
+//--idle <file>...: what a kit leaves on the outputs when nothing plays. Each track is played once,
+//then 20 s of nothing; the next 2 s on both stereo outputs: the largest sample, the RMS and how
+//many samples aren't 0 (CSV). Digital silence is 0 / -inf / 0.
+static int idleTest(int argc, char** argv)
+{
+	static uint8_t kit[END_OF_SOUND_PARAMETERS];
+	printf("file,name,fx,peak,rms_db,nonzero_pct\n");
+	for(int a = 0; a < argc; a++)
+	{
+		FILE* f = fopen(argv[a], "rb");
+		if(!f) { perror(argv[a]); return 2; }
+		uint8_t raw[8 + END_OF_SOUND_PARAMETERS + 64];
+		const size_t n = fread(raw, 1, sizeof(raw), f);
+		fclose(f);
+		if(n < 8 + END_OF_SOUND_PARAMETERS) { fprintf(stderr, "%s: too short\n", argv[a]); return 2; }
+		char name[9];
+		for(int i = 0; i < 8; i++) name[i] = (raw[i] >= 32 && raw[i] < 127 && raw[i] != ',') ? (char)raw[i] : ' ';
+		name[8] = 0;
+		memcpy(kit, raw + 8, END_OF_SOUND_PARAMETERS);
+		uint8_t engines[NUM_VOICE_SLOTS];
+		kitEngines_decodeKit(raw + 8 + END_OF_SOUND_PARAMETERS, (uint16_t)(n - 8 - END_OF_SOUND_PARAMETERS), engines, kit);
+		for(uint8_t s = 0; s < NUM_VOICE_SLOTS; s++)
+		{
+			kitEngines[s] = engines[s];
+			slot_setEngine(s, engines[s]);
+		}
+		for(uint16_t par = 0; par < END_OF_SOUND_PARAMETERS; par++)
+			if(!skipParam(par)) sendParam(par, kit[par]);
+		for(uint8_t v = 0; v < 6; v++)
+		{
+			sendTarget(FRONT_CC_LFO_TARGET, v, kit[PAR_TARGET_LFO1 + v]);
+			sendTarget(FRONT_CC_VELO_TARGET, v, kit[PAR_VEL_DEST_1 + v]);
+		}
+		int peakDummy, nan = 0;
+		for(uint8_t track = 0; track < 7; track++)
+		{
+			voiceControl_noteOn(track, SEQ_DEFAULT_NOTE, 127);
+			renderSound(100, &peakDummy, &nan);
+		}
+		renderSound((int)(20.0 * 44140 / OUTPUT_DMA_SIZE), &peakDummy, &nan);
+		int peak = 0;
+		long nonzero = 0, total = 0;
+		double energy = 0;
+		for(int b = 0; b < (int)(2.0 * 44140 / OUTPUT_DMA_SIZE); b++)
+		{
+			mixer_calcNextSampleBlock(engOut, engOut2);
+			for(int i = 0; i < OUTPUT_DMA_SIZE * 2; i++)
+			{
+				const int xs[2] = { engOut[i], engOut2[i] };
+				for(int k = 0; k < 2; k++)
+				{
+					const int x = abs(xs[k]);
+					if(x > peak) peak = x;
+					if(x) nonzero++;
+					energy += (double)x * x;
+					total++;
+				}
+			}
+		}
+		//IDLE_DETAIL: per output channel (out1 L/R, out2 L/R) mean and standard deviation of one more
+		//second: DC (mean, no deviation) or a signal
+		if(getenv("IDLE_DETAIL"))
+		{
+			double sum[4] = { 0 }, sq[4] = { 0 };
+			long cnt = 0;
+			for(int b = 0; b < (int)(1.0 * 44140 / OUTPUT_DMA_SIZE); b++)
+			{
+				mixer_calcNextSampleBlock(engOut, engOut2);
+				for(int i = 0; i < OUTPUT_DMA_SIZE; i++)
+				{
+					const int x[4] = { engOut[2*i], engOut[2*i+1], engOut2[2*i], engOut2[2*i+1] };
+					for(int c = 0; c < 4; c++) { sum[c] += x[c]; sq[c] += (double)x[c] * x[c]; }
+					cnt++;
+				}
+			}
+			fprintf(stderr, "%s:", name);
+			for(int c = 0; c < 4; c++)
+			{
+				const double m = sum[c] / cnt;
+				fprintf(stderr, "  %s mean %8.1f sd %8.1f", (const char*[]){ "1L", "1R", "2L", "2R" }[c], m, sqrt(sq[c] / cnt - m * m));
+			}
+			fprintf(stderr, "\n");
+		}
+		const double rms = sqrt(energy / total);
+		printf("%s,%s,%d,%d,%.1f,%.1f\n", argv[a], name, kit[PAR_FX_TYPE], peak,
+				rms > 0 ? 20 * log10(rms / 32768.0) : -999.0, 100.0 * nonzero / total);
+	}
+	return 0;
+}
+
 #ifdef HAVE_ENGINE_ANALOG
 //--makekit <spec> <out.snd>: builds a kit with the firmware's own code from the init kit, as if
 //made on the device, and writes it like a kit save (name, sound parameters, engine block).
@@ -1340,6 +1430,14 @@ int main(int argc, char** argv)
 	}
 #endif
 #ifdef HAVE_KIT_ENGINES
+	if(argc >= 3 && strcmp(argv[1], "--idle") == 0)
+	{
+		mapPeripherals();
+		for(int i = 0; i < 6; i++) faders[i] = 1.f;
+		setJackSwitches(0xf);
+		soundengine_init();
+		return idleTest(argc - 2, argv + 2);
+	}
 	if(argc >= 3 && strcmp(argv[1], "--kitfile") == 0)
 	{
 		mapPeripherals();

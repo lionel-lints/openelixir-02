@@ -127,6 +127,7 @@ void preset_clearOtherPattern(void);
 void preset_otherPatternSaved(void);
 uint8_t preset_isOtherPatternLoaded(void);
 uint8_t preset_isOtherPatternPending(void);
+uint8_t preset_otherPatternSource(uint8_t* projectNr, uint8_t* nr);
 //the name of what is playing: the slot's or the one of the pattern of another project
 char* preset_activePatternName(void);
 uint8_t preset_isActivePatternNamed(void);

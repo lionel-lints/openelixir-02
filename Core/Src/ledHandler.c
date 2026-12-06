@@ -141,12 +141,20 @@ static void led_initSongPatternLeds()
 }
 //--------------------------------------------
 //bit i is set if pattern i of the shown bank has steps
+//the slots with steps of the shown bank: of the listed project (another project's list: the library
+//view, the step buttons act on its slots; not while the project list is shown)
+static uint8_t led_patternShowsOther(void)
+{
+	return projectBrowse_isOther() && !projectBrowse.selecting;
+}
 static uint16_t led_patternBankContent()
 {
+	const uint8_t other = led_patternShowsOther();
 	uint16_t content = 0;
 	for(uint8_t i=0;i<16;i++)
 	{
-		if(seq_patternHasSteps(menu_activePatternBank*16 + i))
+		const uint8_t nr = (uint8_t)(menu_activePatternBank*16 + i);
+		if(other ? projectBrowse_patternHasSteps(nr) : seq_patternHasSteps(nr))
 			content |= (uint16_t)(1<<i);
 	}
 	return content;
@@ -162,7 +170,9 @@ void led_initPatternSelectLeds()
 	}
 
 	//pattern load/save: lit = slot has steps, slow blink = playing pattern,
-	//fast blink = pattern that plays next and the slot a save would overwrite
+	//fast blink = pattern that plays next and the slot a save would overwrite. Another project's
+	//list shows that project: its slots, the slot a pattern was taken from blinks fast until it
+	//plays, then slowly (it plays in the active project's slot); the active project's don't blink
 	const uint8_t bank = menu_activePatternBank;
 	led_patternContent = led_patternBankContent();
 
@@ -170,6 +180,23 @@ void led_initPatternSelectLeds()
 	for(uint8_t i=0;i<16;i++)
 	{
 		led_setValue((led_patternContent>>i) & 1, led_idx2StepLed(i));
+	}
+
+	const uint8_t target = menu_patternOverwriteTarget;
+	if(led_patternShowsOther())
+	{
+		uint8_t project, nr;
+		if(preset_otherPatternSource(&project, &nr) && project == projectBrowse.project && nr/16 == bank)
+		{
+			if(preset_isOtherPatternPending())
+				led_setFastBlinkLed(led_idx2StepLed(nr));
+			else
+				led_setBlinkLed(led_idx2StepLed(nr), 1);
+		}
+		if(target != NO_PATTERN && target/16 == bank)
+			led_setFastBlinkLed(led_idx2StepLed(target));
+		led_showPatternBank();
+		return;
 	}
 
 	const uint8_t next = menu_getViewedPattern();
@@ -184,8 +211,6 @@ void led_initPatternSelectLeds()
 	if(next != menu_playedPattern && next/16 == bank)
 		led_setFastBlinkLed(led_idx2StepLed(next));
 
-	//(a slot of another project isn't shown here)
-	const uint8_t target = menu_patternOverwriteTarget;
 	if(target != NO_PATTERN && !projectBrowse_isOther() && target != next && target != menu_playedPattern && target/16 == bank)
 		led_setFastBlinkLed(led_idx2StepLed(target));
 

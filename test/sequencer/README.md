@@ -30,7 +30,12 @@ Three checks:
   released: pending hits removed; (C) Clk mode: the pulses of a swung step later by
   swing x (1 - tick/24), the notes identical to Not mode; (D) no queue overflow; (E) the scenarios
   without swing on the internal clock compared with stock.
-- recording: the recorded steps must be the played steps.
+- `check_record.py`, recording (`docs/PLAN-triplets.md`): taps must be recorded on the 16th they
+  were played for (the nearest step at its swung position, computed by the harness) as a plain
+  step, replacing what the step held (no shift, no arp, the
+  replaced step's pending hits silent); rolls recorded in the first bar (`recroll*`) must be
+  recorded as the expected steps and shapes, and played back in the second bar on the roll's hits
+  (one audio block; 32, 32T, 64 without swing on the steps the roll covered whole); the arp on `x-x`.
 - `golden/`: every timeline must match exactly (regression).
 
 `golden-stock/` holds the same scenarios run on the stock sequencer (1.4.1 with the recording fix,
@@ -50,8 +55,12 @@ micro-shifts on straight and swung steps, also a late shift past the next step's
 64; 1/8, 8T, 16, 32 and 64 also with swing; 64 at 150 bpm; 32 following MIDI clock; 1/4 on a
 15-step track); MIDI clock (steady,
 jittered +-1 ms, a tempo ramp) and analog clock (steady, jittered); stop and start in the middle of
-a bar; recording 3 ms early and late, 2 ms either side of the middle between steps (with the wrap
-from the last step to the first) and right after start; names ending in `_clk`: swing mode Clk.
+a bar; recording 3 ms early and late (with the wrap from the last step to the first), 2 ms either
+side of the middle between steps, near the thirds (they stay 16ths), replacing steps, and right after start; the
+triplet shapes on straight and swung steps with micro-shift and the arp (`triplets_*`), 8T programmed
+on the step page with even gaps (`triplets8T*`); recorded
+rolls at every speed from 1/4 with swing 0, 64 and 127 (`recroll*`); names ending in `_clk`: swing
+mode Clk.
 
 What the stock timelines show:
 - Swing stretched the clock: the MIDI clock intervals ranged 5.8-50.7 ms at swing 64 and 150 bpm

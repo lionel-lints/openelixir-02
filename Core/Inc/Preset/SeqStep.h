@@ -36,9 +36,17 @@ typedef struct StepStruct
 
 typedef struct StepTiming
 {
-	uint8_t flam:4; // [0:5] => off, x2, x3, x4, x6, x8
+	uint8_t flam:4; // [0:8] => off, x2, x3, x4, x6, x8, the triplet shapes (FLAM_SHAPE_...)
 	uint8_t shift:4; // [-7:7]
 }StepTiming;
+
+//OpenElixir-02 2.1: triplet shapes in the flam field, hits at the thirds of the step (ticks 0, 8
+//and 16 of 24), playing straight (docs/PLAN-triplets.md). The stock firmware plays them as a
+//plain step.
+#define FLAM_SHAPE_THIRD1		6	// -x-  tick 8
+#define FLAM_SHAPE_THIRD2		7	// --x  tick 16
+#define FLAM_SHAPE_BEAT_THIRD2	8	// x-x  ticks 0 and 16
+#define NUM_FLAM_VALUES			9
 
 
 typedef enum StepPositionEnum

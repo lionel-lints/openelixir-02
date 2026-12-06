@@ -62,13 +62,17 @@ const char menuText_any[]  	= "any";
 //-----------------------------------------------------------------
 const char stepFlamNames[][4] =
 {
-	{6},		//number of entries
+	{9},		//number of entries
 	{"off"},
 	{"x2"},
 	{"x3"},
 	{"x4"},
 	{"x6"},
-	{"x8"}
+	{"x8"},
+	//the triplet shapes: the step's three thirds (FLAM_SHAPE_...)
+	{"-x-"},
+	{"--x"},
+	{"x-x"}
 
 	//{"+8"},
 

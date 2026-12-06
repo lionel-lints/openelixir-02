@@ -903,9 +903,9 @@ void menu_patternCursorSet(uint8_t pattern)
 	if(pattern >= NUM_PATTERN)
 		pattern = NUM_PATTERN-1;
 	menu_patternCursor = pattern;
-	//the step buttons show the bank of the cursor (not while another project is browsed:
-	//they keep showing the active project)
-	if(!projectBrowse_isBrowsing() && menu_activePatternBank != pattern/16)
+	//the step buttons show the bank of the cursor (also of another project's list: they act on
+	//its slots; not while the project list is shown)
+	if(!projectBrowse.selecting && menu_activePatternBank != pattern/16)
 	{
 		menu_activePatternBank = pattern/16;
 		led_initPatternSelectLeds();
@@ -955,6 +955,30 @@ static void menu_repaintPatternRow(char* row)
 	row[3] = ']';
 	if(projectBrowse_isOther())
 		projectBrowse_patternName(menu_patternCursor, &row[5]);
+	else if(menu_patternCursor == menu_playedPattern && preset_isOtherPatternLoaded())
+	{
+		//a pattern of another project plays in this slot (unsaved): its name and '*'
+		uint8_t project, nr;
+		preset_otherPatternSource(&project, &nr);
+		const char* name = preset_activePatternName();
+		if(preset_isActivePatternNamed() && !menu_isPatternNameEmpty((char*)name))
+		{
+			for(uint8_t i=0;i<8;i++)
+				row[5+i] = name[i] ? name[i] : ' ';
+		}
+		else
+		{
+			//"pPP-SS": the project and slot it comes from
+			const uint8_t slot = (uint8_t)(nr + 1);
+			project %= 100;
+			memcpy(&row[5], "p00-00  ", 8);
+			row[6] = (char)('0' + project/10);
+			row[7] = (char)('0' + project%10);
+			row[9] = (char)('0' + slot/10);
+			row[10] = (char)('0' + slot%10);
+		}
+		row[14] = '*';
+	}
 	else
 		menu_patternName(menu_patternCursor, &row[5]);
 }
@@ -977,6 +1001,37 @@ void menu_patternLeaveOtherProject(void)
 	menu_patternOverwriteTarget = NO_PATTERN;
 	led_initPatternSelectLeds();
 }
+static void menu_patternOtherSlot(uint8_t nr);
+//a step button on the pattern load/save pages: in another project's list a slot of that project
+//(the library view), otherwise of the active project; nothing while the project list is shown
+void menu_patternStepButton(uint8_t pattern)
+{
+	if(projectBrowse.selecting)
+		return;
+	if(projectBrowse_isOther())
+	{
+		projectBrowse.changeRow = 0;
+		menu_patternCursorSet(pattern);
+		menu_patternOtherSlot(pattern);
+		return;
+	}
+	menu_patternLeaveOtherProject();
+	buttonHandler_patternSlot(pattern);
+}
+//a bank button on the pattern load/save pages (dir +1/-1): the cursor moves to the same slot in
+//the next/previous bank, in another project's list within that project
+void menu_patternBankButton(int8_t dir)
+{
+	//(nothing while the project list is shown)
+	if(projectBrowse.selecting)
+		return;
+	if(!projectBrowse_isOther())
+		menu_patternLeaveOtherProject();
+	projectBrowse.changeRow = 0;
+	const int16_t target = (int16_t)menu_patternCursor + 16*dir;
+	if(target >= 0 && target < NUM_PATTERN)
+		menu_patternCursorSet((uint8_t)target);
+}
 //encoder button on a slot of another project's list
 static void menu_patternOtherSlot(uint8_t nr)
 {
@@ -991,6 +1046,12 @@ static void menu_patternOtherSlot(uint8_t nr)
 		}
 		menu_patternOverwriteTarget = NO_PATTERN;
 		menu_patternSaveDialog(nr);
+		return;
+	}
+	//an empty slot: nothing to load (it would replace the playing pattern with an empty one)
+	if(!projectBrowse_patternHasSteps(nr))
+	{
+		menu_repaint();
 		return;
 	}
 	//load: temporary, replaces the playing pattern at the next pattern change

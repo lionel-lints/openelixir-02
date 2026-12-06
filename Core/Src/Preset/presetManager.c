@@ -349,8 +349,9 @@ void preset_touchTimer(PresetTimer type)
 	}
 	else if(type==PRESET_STOP_PAT_TIMER)
 	{
-		//abort pattern save timer, since seq is running again...
-		preset_patDirty = 0;
+		//(stock: starting the sequencer cancelled a pending pattern autosave, so a pattern chosen
+		//less than 2 s before pressing play wasn't restored after a reboot. The autosave doesn't
+		//interrupt playback (the kit's ran while playing already): it stays pending)
 	}
 
 };
@@ -715,30 +716,26 @@ FRESULT preset_clearTmpFolder()
 }
 
 
+//the autosave (tmp.pat, tmp.snd) of the playing pattern and the kit, 2 s after a change. Both are
+//written together, whichever is due: they are restored together after a reboot, and saved apart
+//(a pattern change while playing saved the pattern before it played and the new kit after; play
+//pressed within 2 s cancels the pattern's) a reboot brought back a pattern with another
+//pattern's kit.
 void preset_processTimer()
 {
-	if(preset_patDirty == 1)
-	{
-		if(HAL_GetTick()-preset_patTimer >= PRESET_SAVE_TIME )
-		{
-			preset_patDirty = 0;
-			//a pattern loaded from another project stays temporary until it is saved into a slot
-			if(!preset_isOtherPatternLoaded())
-				preset_saveTmpPat();
-		}
-	}
-
-	if(preset_kitDirty == 1)
-	{
-		if(HAL_GetTick()-preset_kitTimer >= PRESET_SAVE_TIME )
-		{
-			preset_kitDirty = 0;
-			//a kit loaded from another project stays temporary until it is saved into a slot:
-			//the autosave would bring it back after a reboot as the sound of the current slot
-			if(!preset_otherKitLoaded)
-				preset_saveTmpKit();
-		}
-	}
+	const uint8_t patDue = preset_patDirty == 1 && HAL_GetTick()-preset_patTimer >= PRESET_SAVE_TIME;
+	const uint8_t kitDue = preset_kitDirty == 1 && HAL_GetTick()-preset_kitTimer >= PRESET_SAVE_TIME;
+	if(!patDue && !kitDue)
+		return;
+	preset_patDirty = 0;
+	preset_kitDirty = 0;
+	//a pattern loaded from another project stays temporary until it is saved into a slot
+	if(!preset_isOtherPatternLoaded())
+		preset_saveTmpPat();
+	//a kit loaded from another project stays temporary until it is saved into a slot:
+	//the autosave would bring it back after a reboot as the sound of the current slot
+	if(!preset_otherKitLoaded)
+		preset_saveTmpKit();
 }
 
 
@@ -3047,6 +3044,8 @@ static PatternFileData preset_otherPattern;
 static char preset_otherPatternName[8];
 static uint8_t preset_otherPatternNamed;
 static uint8_t preset_otherPatternSlot;
+static uint8_t preset_otherPatternProject;		//where it comes from (the pattern page shows it there)
+static uint8_t preset_otherPatternNr;
 static uint8_t preset_otherPatternPending = 0;
 static uint8_t preset_otherPatternLoaded = 0;
 //----------------------------------------------------
@@ -3078,6 +3077,8 @@ FRESULT preset_loadOtherPattern(uint8_t projectNr, uint8_t nr)
 	if(activeParameters[PAR_PATTERN_MODE] == 1)
 		activeParameters[PAR_PATTERN_MODE] = SKIP_NEXT_KIT_AUTOLOAD;
 	preset_otherPatternSlot = seq_activePattern;
+	preset_otherPatternProject = projectNr;
+	preset_otherPatternNr = nr;
 	preset_otherPatternPending = 1;
 	//like a pattern change to the playing slot: at the end of the pattern, at once while stopped
 	seq_setNextPattern(seq_activePattern);
@@ -3127,6 +3128,14 @@ uint8_t preset_isOtherPatternLoaded(void)
 uint8_t preset_isOtherPatternPending(void)
 {
 	return preset_otherPatternPending;
+}
+//----------------------------------------------------
+//the project and slot the waiting or playing pattern of another project comes from: 0 if none
+uint8_t preset_otherPatternSource(uint8_t* projectNr, uint8_t* nr)
+{
+	*projectNr = preset_otherPatternProject;
+	*nr = preset_otherPatternNr;
+	return preset_otherPatternPending || preset_otherPatternLoaded;
 }
 //----------------------------------------------------
 char* preset_activePatternName(void)

@@ -8,7 +8,8 @@ Independent of the firmware code: from the scenario written at the top of each t
 swing, clock, active steps with flam and micro-shift, track lengths, events) it computes when
 every hit and clock pulse has to sound and compares with the timeline, within one audio block.
 
-  A  notes: grid + swing (2nd/4th 16th) + micro-shift + flam/arp position; a newer step's first
+  A  notes: grid + swing (2nd/4th 16th, not the triplet shapes) + micro-shift + flam/arp/shape
+     position; a newer step's first
      hit cuts older steps' pending repeats; hits of one track due in the same block: the newest
      step's sound; following an external clock, steps start on the clock
   B  clock outputs, Not mode: like the same scenario without swing, and on the straight tick grid
@@ -22,6 +23,17 @@ import os
 import sys
 
 FLAM_SUBSTEPS = [1, 2, 3, 4, 6, 8]
+
+
+def flam_hits(flam):
+    """the ticks (of 24) of a step's hits and whether they swing: off, x2 ... x8 evenly spaced and
+    swinging; the triplet shapes -x-, --x, x-x (6, 7, 8) at the thirds, straight
+    (docs/PLAN-triplets.md); unknown values a plain step"""
+    shapes = {6: [8], 7: [16], 8: [0, 16]}
+    if flam in shapes:
+        return shapes[flam], False
+    num = FLAM_SUBSTEPS[flam] if flam < len(FLAM_SUBSTEPS) else 1
+    return [k * (24 // num) for k in range(num)], True
 # roll speed (menu index: One, 1/1, 1/2, 1/4, 1/8, 8T, 16, 16T, 32, 32T, 64) -> 96 ppq ticks
 ROLL_INTERVAL = [0, 384, 192, 96, 48, 32, 24, 16, 12, 8, 6]
 WINDOW = 8                                          # MIDI clock tempo estimate (clockSync.c)
@@ -186,10 +198,10 @@ def expected_hits(tl):
                 continue
             flam, shift = st
             g, t = (early_grid, early_tick) if shift < 0 else (grid, tick)
-            delay = swing / 127.0 * 16.0 * t if swung else 0.0
-            num = FLAM_SUBSTEPS[flam]
-            for k in range(num):
-                hits[track].append((g + delay + shift * 3 * t + k * (24 // num) * t, sid, k == 0, False, drop))
+            ticks, swings = flam_hits(flam)
+            delay = swing / 127.0 * 16.0 * t if (swung and swings) else 0.0
+            for k, at in enumerate(ticks):
+                hits[track].append((g + delay + shift * 3 * t + at * t, sid, k == 0, False, drop))
     if tl.roll:
         roll_hits(tl, hits[1])
     return hits
